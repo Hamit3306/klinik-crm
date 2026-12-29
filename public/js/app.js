@@ -12,8 +12,35 @@ const App = {
     appointments: 'Randevular',
     finance: 'Kasa & Finans',
     campaigns: 'Kampanyalar',
-    integrations: 'Meta Entegrasyonu'
+    integrations: 'Meta Entegrasyonu',
+    users: 'Kullanıcı Yönetimi',
+    ads: 'Reklam',
+    settings: 'Ayarlar'
   },
+  defaultPreferences: {
+    hiddenNavItems: [],
+    sidebarCollapsedDefault: false,
+    showNavCounters: true,
+    compactNav: false
+  },
+  preferences: {
+    hiddenNavItems: [],
+    sidebarCollapsedDefault: false,
+    showNavCounters: true,
+    compactNav: false
+  },
+  navCatalog: [
+    { key: 'dashboard', label: 'Dashboard', icon: 'ri-dashboard-3-line', desc: 'Genel performans özeti, metrikler ve günlük görevler', group: 'core', adminOnly: false },
+    { key: 'leads', label: 'Kişiler / Adaylar', icon: 'ri-user-received-2-line', desc: 'Meta formları ve potansiyel hasta aday kayıtları', group: 'core', adminOnly: false },
+    { key: 'patients', label: 'Hastalar', icon: 'ri-parent-line', desc: 'Hasta kartları, muayene geçmişi ve tıbbi kayıtlar', group: 'core', adminOnly: false },
+    { key: 'inbox', label: 'Mesaj Gelen Kutusu', icon: 'ri-chat-3-line', desc: 'Instagram DM ve WhatsApp canlı mesajlaşma merkezi', group: 'core', adminOnly: false },
+    { key: 'appointments', label: 'Randevular', icon: 'ri-calendar-check-line', desc: 'Muayene, kontrol ve operasyon randevu takvimi', group: 'core', adminOnly: false },
+    { key: 'finance', label: 'Kasa & Finans', icon: 'ri-wallet-3-line', desc: 'Tahsilatlar, ödemeler ve finansal gelir takibi', group: 'admin', adminOnly: true },
+    { key: 'campaigns', label: 'Kampanyalar', icon: 'ri-megaphone-line', desc: 'Meta reklam kampanyaları, bütçe ve ROI analizleri', group: 'admin', adminOnly: true },
+    { key: 'integrations', label: 'Meta Entegrasyonu', icon: 'ri-links-line', desc: 'Instagram, WhatsApp ve webhook bağlantı ayarları', group: 'admin', adminOnly: true },
+    { key: 'users', label: 'Kullanıcı Yönetimi', icon: 'ri-team-line', desc: 'Klinik personeli hesapları ve rol yetkilendirme', group: 'admin', adminOnly: true },
+    { key: 'ads', label: 'Reklam', icon: 'ri-advertisement-line', desc: 'Reklam yönetimi ve içerik alanı', group: 'core', adminOnly: false }
+  ],
 
   async api(path, options = {}) {
     const headers = { ...(options.headers || {}) };
@@ -109,17 +136,122 @@ const App = {
     if (message) document.getElementById('login-error').textContent = message;
   },
 
+  getAccessibleNavItems() {
+    const isAdmin = this.user?.role === 'admin';
+    return this.navCatalog.filter(item => !item.adminOnly || isAdmin);
+  },
+
+  getPreferenceStorageKey() {
+    return `klinik_prefs_u_${this.user?.id || 'guest'}`;
+  },
+
+  normalizePreferences(raw) {
+    const validKeys = new Set(this.navCatalog.map(item => item.key));
+    const accessible = this.getAccessibleNavItems().map(item => item.key);
+    const source = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+
+    let hiddenNavItems = Array.isArray(source.hiddenNavItems)
+      ? [...new Set(source.hiddenNavItems.map(String).filter(key => validKeys.has(key)))]
+      : [];
+
+    if (accessible.length > 0 && accessible.every(key => hiddenNavItems.includes(key))) {
+      hiddenNavItems = hiddenNavItems.filter(key => key !== accessible[0]);
+    }
+
+    return {
+      hiddenNavItems,
+      sidebarCollapsedDefault: Boolean(source.sidebarCollapsedDefault),
+      showNavCounters: source.showNavCounters !== false,
+      compactNav: Boolean(source.compactNav)
+    };
+  },
+
+  loadPreferences() {
+    let raw = null;
+    if (this.user?.preferences && typeof this.user.preferences === 'object' && Object.keys(this.user.preferences).length > 0) {
+      raw = this.user.preferences;
+    } else {
+      try {
+        const stored = localStorage.getItem(this.getPreferenceStorageKey());
+        if (stored) raw = JSON.parse(stored);
+      } catch { /* sessiz */ }
+    }
+    this.preferences = this.normalizePreferences(raw);
+    try {
+      localStorage.setItem(this.getPreferenceStorageKey(), JSON.stringify(this.preferences));
+    } catch { /* sessiz */ }
+  },
+
+  applyPreferences({ applyCollapse = false } = {}) {
+    const isAdmin = this.user?.role === 'admin';
+    const hiddenSet = new Set(this.preferences?.hiddenNavItems || []);
+    document.querySelectorAll('.nav-item[data-page]').forEach(el => {
+      el.style.display = '';
+      const roleHidden = el.getAttribute('data-role') === 'admin' && !isAdmin;
+      const userHidden = el.dataset.page !== 'settings' && hiddenSet.has(el.dataset.page);
+      el.classList.toggle('nav-hidden-role', roleHidden);
+      el.classList.toggle('nav-hidden-user', userHidden);
+    });
+
+    const sidebar = document.getElementById('sidebar');
+    if (sidebar) {
+      sidebar.classList.toggle('sidebar-compact', Boolean(this.preferences?.compactNav));
+      sidebar.classList.toggle('hide-nav-counters', this.preferences?.showNavCounters === false);
+      if (applyCollapse) {
+        sidebar.classList.toggle('collapsed', Boolean(this.preferences?.sidebarCollapsedDefault));
+      }
+    }
+  },
+
+  async savePreferences(nextPrefs) {
+    const previous = {
+      ...this.preferences,
+      hiddenNavItems: [...(this.preferences?.hiddenNavItems || [])]
+    };
+    const normalized = this.normalizePreferences(nextPrefs);
+    this.preferences = normalized;
+    this.applyPreferences();
+    try {
+      localStorage.setItem(this.getPreferenceStorageKey(), JSON.stringify(normalized));
+    } catch { /* sessiz */ }
+
+    try {
+      const data = await this.api('/api/user/preferences', {
+        method: 'PUT',
+        body: JSON.stringify(normalized)
+      });
+      this.preferences = this.normalizePreferences(data.preferences || normalized);
+      if (this.user) this.user.preferences = this.preferences;
+      try {
+        localStorage.setItem(this.getPreferenceStorageKey(), JSON.stringify(this.preferences));
+      } catch { /* sessiz */ }
+      this.applyPreferences();
+      return this.preferences;
+    } catch (error) {
+      this.preferences = previous;
+      this.applyPreferences();
+      try {
+        localStorage.setItem(this.getPreferenceStorageKey(), JSON.stringify(previous));
+      } catch { /* sessiz */ }
+      this.notify(error.message || 'Tercihler kaydedilemedi.', 'error');
+      throw error;
+    }
+  },
+
   showApp() {
     document.getElementById('login-screen').classList.add('hidden');
     document.getElementById('app').classList.remove('hidden');
     document.getElementById('sidebar-username').textContent = this.user?.displayName || this.user?.username || 'Yönetici';
     document.getElementById('sidebar-role').textContent = this.user?.role === 'admin' ? 'Yönetici' : this.user?.role || 'Personel';
     
-    // YETKİ KONTROLÜ
-    const isAdmin = this.user?.role === 'admin';
-    document.querySelectorAll('[data-role="admin"]').forEach(el => {
-      el.style.display = isAdmin ? '' : 'none';
-    });
+    this.loadPreferences();
+    this.applyPreferences({ applyCollapse: true });
+
+    const accessibleKeys = this.getAccessibleNavItems().map(item => item.key);
+    const hiddenSet = new Set(this.preferences.hiddenNavItems || []);
+    if (this.currentPage !== 'settings' && (!accessibleKeys.includes(this.currentPage) || hiddenSet.has(this.currentPage))) {
+      this.currentPage = accessibleKeys.find(key => !hiddenSet.has(key)) || 'dashboard';
+    }
     
     this.initSSE();
     this.navigate(this.currentPage);
@@ -170,11 +302,17 @@ const App = {
     });
   },
 
+  setTopBarActions(html = '') {
+    const container = document.getElementById('top-bar-actions');
+    if (container) container.innerHTML = html;
+  },
+
   async navigate(page, force = false) {
     this.currentPage = page;
     document.body.classList.toggle('page-inbox', page === 'inbox');
     document.querySelectorAll('.nav-item').forEach(item => item.classList.toggle('active', item.dataset.page === page));
     document.getElementById('page-title').textContent = this.pageTitles[page] || 'Klinik CRM';
+    this.setTopBarActions('');
     this.closeMobileMenu();
     this.setLoading();
     try {
@@ -192,7 +330,9 @@ const App = {
         finance: window.Finance,
         campaigns: window.Campaigns,
         integrations: window.Integrations,
-        users: window.Users
+        users: window.Users,
+        ads: window.Ads,
+        settings: window.Settings
       };
       const module = moduleMap[page];
       if (!module) throw new Error('Sayfa modülü bulunamadı.');
@@ -320,8 +460,9 @@ const App = {
     const map = {
       'Yeni': 'badge-info', 'İletişime Geçildi': 'badge-warning', 'Randevu Alındı': 'badge-success', 'Ameliyat Oldu': 'badge-primary', 'Kayıp': 'badge-danger',
       'İlgisiz': 'badge-muted',
-      'Bekliyor': 'badge-warning', 'Onaylandı': 'badge-success', 'Tamamlandı': 'badge-primary', 'İptal': 'badge-danger',
-      'Aktif': 'badge-success', 'Pasif': 'badge-muted', 'Açık': 'badge-success', 'Kapalı': 'badge-muted'
+      'Bekliyor': 'badge-warning', 'Randevu': 'badge-info', 'Onaylandı': 'badge-success', 'Tamamlandı': 'badge-primary', 'İptal': 'badge-danger',
+      'İşlem Yapıldı': 'badge-success',
+      'Aktif': 'badge-success', 'Duraklatıldı': 'badge-warning', 'Durduruldu': 'badge-muted', 'Pasif': 'badge-muted', 'Açık': 'badge-success', 'Kapalı': 'badge-muted'
     };
     return `<span class="badge ${map[status] || 'badge-muted'}">${this.escape(status || '-')}</span>`;
   },

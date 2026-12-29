@@ -86,6 +86,42 @@ function cleanString(value, max = 500) {
   return text ? text.slice(0, max) : null;
 }
 
+function cleanUrl(value, max = 500) {
+  const text = cleanString(value, max);
+  if (!text) return null;
+  if (/^https?:\/\//i.test(text)) return text;
+  if (/^[a-z0-9.-]+\.[a-z]{2,}(\/.*)?$/i.test(text)) return `https://${text}`;
+  return null;
+}
+
+function localDateIso(date = new Date()) {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function calcActiveDays(startDate, endDate = null) {
+  if (!startDate || !/^\d{4}-\d{2}-\d{2}$/.test(startDate)) return 0;
+  const endStr = (endDate && /^\d{4}-\d{2}-\d{2}$/.test(endDate)) ? endDate : localDateIso();
+  const [sy, sm, sd] = startDate.split('-').map(Number);
+  const [ey, em, ed] = endStr.split('-').map(Number);
+  const diff = Math.floor((Date.UTC(ey, em - 1, ed) - Date.UTC(sy, sm - 1, sd)) / 86400000) + 1;
+  return diff > 0 ? diff : 0;
+}
+
+function calcOverlapDays(startDate, endDate, rangeStart = null, rangeEnd = null) {
+  if (!startDate || !/^\d{4}-\d{2}-\d{2}$/.test(startDate)) return 0;
+  const effEnd = (endDate && /^\d{4}-\d{2}-\d{2}$/.test(endDate)) ? endDate : localDateIso();
+  const clampStart = (rangeStart && /^\d{4}-\d{2}-\d{2}$/.test(rangeStart) && rangeStart > startDate) ? rangeStart : startDate;
+  const clampEnd = (rangeEnd && /^\d{4}-\d{2}-\d{2}$/.test(rangeEnd) && rangeEnd < effEnd) ? rangeEnd : effEnd;
+  if (clampEnd < clampStart) return 0;
+  const [sy, sm, sd] = clampStart.split('-').map(Number);
+  const [ey, em, ed] = clampEnd.split('-').map(Number);
+  const diff = Math.floor((Date.UTC(ey, em - 1, ed) - Date.UTC(sy, sm - 1, sd)) / 86400000) + 1;
+  return diff > 0 ? diff : 0;
+}
+
 function numberValue(value, fallback = 0) {
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : fallback;
@@ -139,6 +175,52 @@ app.post('/api/auth/logout', requireAuth, (req, res) => {
   audit(req.user.id, 'logout', 'session', req.user.sessionId, 'Çıkış yapıldı');
   logout(req);
   res.json({ ok: true });
+});
+
+const VALID_NAV_ITEMS = ['dashboard', 'leads', 'patients', 'inbox', 'appointments', 'finance', 'campaigns', 'integrations', 'users', 'ads'];
+const ADMIN_NAV_ITEMS = new Set(['finance', 'campaigns', 'integrations', 'users']);
+
+function sanitizePreferences(input, role) {
+  const raw = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+  const accessible = role === 'admin'
+    ? VALID_NAV_ITEMS
+    : VALID_NAV_ITEMS.filter(item => !ADMIN_NAV_ITEMS.has(item));
+
+  let hiddenNavItems = Array.isArray(raw.hiddenNavItems)
+    ? [...new Set(raw.hiddenNavItems.map(String).filter(item => VALID_NAV_ITEMS.includes(item)))]
+    : [];
+
+  // Ensure at least one accessible menu item remains visible
+  const visibleAccessible = accessible.filter(item => !hiddenNavItems.includes(item));
+  if (visibleAccessible.length === 0) {
+    hiddenNavItems = hiddenNavItems.filter(item => item !== 'dashboard');
+  }
+
+  return {
+    hiddenNavItems,
+    sidebarCollapsedDefault: Boolean(raw.sidebarCollapsedDefault),
+    showNavCounters: raw.showNavCounters !== false,
+    compactNav: Boolean(raw.compactNav)
+  };
+}
+
+app.get('/api/user/preferences', requireAuth, (req, res) => {
+  const row = db.prepare('SELECT preferences FROM users WHERE id = ?').get(req.user.id);
+  let parsed = {};
+  try {
+    parsed = row && row.preferences ? JSON.parse(row.preferences) : {};
+  } catch {
+    parsed = {};
+  }
+  res.json({ preferences: sanitizePreferences(parsed, req.user.role) });
+});
+
+app.put('/api/user/preferences', requireAuth, (req, res) => {
+  const preferences = sanitizePreferences(req.body, req.user.role);
+  db.prepare('UPDATE users SET preferences = ?, updated_at = ? WHERE id = ?')
+    .run(JSON.stringify(preferences), nowIso(), req.user.id);
+  audit(req.user.id, 'update_preferences', 'user', req.user.id, 'Arayüz ve menü tercihleri güncellendi');
+  res.json({ ok: true, preferences });
 });
 
 // Users Management API
@@ -460,6 +542,268 @@ app.delete('/api/campaigns/:id', requireAuth, requireAdmin, (req, res) => {
   const result = db.prepare('DELETE FROM campaigns WHERE id = ?').run(id);
   if (!result.changes) return res.status(404).json({ error: 'Kampanya bulunamadı.' });
   audit(req.user.id, 'delete', 'campaign', id, 'Kampanya silindi');
+  res.json({ ok: true });
+});
+
+const VALID_AD_TYPES = ['Form', 'Wp', 'Reklam Dışı'];
+const VALID_AD_STATUSES = ['Aktif', 'Durduruldu'];
+const VALID_AD_PERSON_STATUSES = ['Randevu', 'İşlem Yapıldı', 'İptal'];
+
+function normalizeAdPersonStatus(raw, fallback = 'Randevu') {
+  if (raw === 'Bekliyor' || raw === 'Yeni' || raw === 'İletişime Geçildi' || raw === 'Randevu Alındı') return 'Randevu';
+  return VALID_AD_PERSON_STATUSES.includes(raw) ? raw : fallback;
+}
+
+app.get('/api/ads', requireAuth, (req, res) => {
+  const today = localDateIso();
+  const rangeStart = /^\d{4}-\d{2}-\d{2}$/.test(req.query.startDate || '') ? req.query.startDate : null;
+  const rangeEnd = /^\d{4}-\d{2}-\d{2}$/.test(req.query.endDate || '') ? req.query.endDate : null;
+  const hasRange = Boolean(rangeStart && rangeEnd);
+
+  const items = db.prepare(`
+    SELECT a.*,
+      (SELECT COUNT(id) FROM manual_ad_people WHERE ad_id = a.id
+        ${hasRange ? 'AND COALESCE(NULLIF(contact_date, \'\'), date(created_at)) >= ? AND COALESCE(NULLIF(contact_date, \'\'), date(created_at)) <= ?' : ''}
+      ) AS total_appointments,
+      (SELECT COUNT(id) FROM manual_ad_people WHERE ad_id = a.id AND status = 'İşlem Yapıldı'
+        ${hasRange ? 'AND COALESCE(NULLIF(procedure_date, \'\'), NULLIF(contact_date, \'\'), date(created_at)) >= ? AND COALESCE(NULLIF(procedure_date, \'\'), NULLIF(contact_date, \'\'), date(created_at)) <= ?' : ''}
+      ) AS completed_count,
+      (SELECT COUNT(id) FROM manual_ad_people WHERE ad_id = a.id AND status = 'İptal'
+        ${hasRange ? 'AND COALESCE(NULLIF(contact_date, \'\'), date(created_at)) >= ? AND COALESCE(NULLIF(contact_date, \'\'), date(created_at)) <= ?' : ''}
+      ) AS cancelled_count,
+      (SELECT COUNT(id) FROM manual_ad_people WHERE ad_id = a.id AND status NOT IN ('İşlem Yapıldı', 'İptal')
+        ${hasRange ? 'AND COALESCE(NULLIF(contact_date, \'\'), date(created_at)) >= ? AND COALESCE(NULLIF(contact_date, \'\'), date(created_at)) <= ?' : ''}
+      ) AS pending_count,
+      (SELECT COUNT(id) FROM manual_ad_people WHERE ad_id = a.id
+        AND status NOT IN ('İşlem Yapıldı', 'İptal')
+        AND contact_date IS NOT NULL AND contact_date <> '' AND contact_date < ?
+      ) AS overdue_count
+    FROM manual_ads a
+    ORDER BY CASE WHEN a.ad_type = 'Reklam Dışı' THEN 2 WHEN a.status = 'Aktif' THEN 0 ELSE 1 END, a.created_at DESC
+  `).all(...(hasRange
+    ? [rangeStart, rangeEnd, rangeStart, rangeEnd, rangeStart, rangeEnd, rangeStart, rangeEnd, today]
+    : [today]
+  ));
+
+  let totalOverdue = 0;
+
+  items.forEach(item => {
+    const adType = VALID_AD_TYPES.includes(item.ad_type) ? item.ad_type : 'Form';
+    const isOrganic = adType === 'Reklam Dışı';
+    const dailyBudget = isOrganic ? 0 : numberValue(item.daily_budget, 0);
+    const activeDays = isOrganic
+      ? 0
+      : hasRange
+        ? calcOverlapDays(item.start_date, item.status === 'Durduruldu' ? item.end_date : (item.end_date || null), rangeStart, rangeEnd)
+        : calcActiveDays(item.start_date, item.status === 'Durduruldu' ? item.end_date : (item.end_date || null));
+    const totalSpent = isOrganic ? 0 : Number((dailyBudget * activeDays).toFixed(2));
+
+    item.ad_type = adType;
+    item.status = item.status === 'Durduruldu' ? 'Durduruldu' : 'Aktif';
+    item.daily_budget = dailyBudget;
+    item.active_days = activeDays;
+    item.total_spent = totalSpent;
+    item.people_count = Number(item.total_appointments || 0);
+    item.total_appointments = Number(item.total_appointments || 0);
+    item.completed_count = Number(item.completed_count || 0);
+    item.cancelled_count = Number(item.cancelled_count || 0);
+    item.pending_count = Number(item.pending_count || 0);
+    item.overdue_count = Number(item.overdue_count || 0);
+    totalOverdue += item.overdue_count;
+
+    item.cost_per_appointment = (!isOrganic && item.total_appointments > 0)
+      ? Number((totalSpent / item.total_appointments).toFixed(2))
+      : 0;
+    item.cost_per_procedure = (!isOrganic && item.completed_count > 0)
+      ? Number((totalSpent / item.completed_count).toFixed(2))
+      : null;
+    item.conversion_rate = item.total_appointments > 0
+      ? Number(((item.completed_count / item.total_appointments) * 100).toFixed(1))
+      : 0;
+    item.cancel_rate = item.total_appointments > 0
+      ? Number(((item.cancelled_count / item.total_appointments) * 100).toFixed(1))
+      : 0;
+  });
+
+  res.json({ items, totalOverdue, dateRange: { startDate: rangeStart, endDate: rangeEnd } });
+});
+
+app.get('/api/ads/calendar', requireAuth, (_req, res) => {
+  const today = localDateIso();
+  const items = db.prepare(`
+    SELECT p.*, a.name AS ad_name, a.ad_type
+    FROM manual_ad_people p
+    JOIN manual_ads a ON a.id = p.ad_id
+    ORDER BY COALESCE(NULLIF(p.procedure_date, ''), NULLIF(p.contact_date, ''), date(p.created_at)) ASC, p.created_at DESC
+  `).all();
+
+  const overdue = items.filter(p =>
+    p.status !== 'İşlem Yapıldı' &&
+    p.status !== 'İptal' &&
+    p.contact_date &&
+    /^\d{4}-\d{2}-\d{2}$/.test(p.contact_date) &&
+    p.contact_date < today
+  );
+
+  res.json({ items, overdue, today });
+});
+
+app.post('/api/ads', requireAuth, (req, res) => {
+  const name = cleanString(req.body.name, 180);
+  if (!name) return res.status(400).json({ error: 'Reklam adı gereklidir.' });
+
+  const adType = VALID_AD_TYPES.includes(req.body.adType) ? req.body.adType : 'Form';
+  const isOrganic = adType === 'Reklam Dışı';
+  const status = VALID_AD_STATUSES.includes(req.body.status) ? req.body.status : 'Aktif';
+  const dailyBudget = isOrganic ? 0 : Math.max(0, numberValue(req.body.dailyBudget, 0));
+  const startDate = isOrganic ? (cleanString(req.body.startDate, 20) || null) : (cleanString(req.body.startDate, 20) || localDateIso());
+  let endDate = cleanString(req.body.endDate, 20);
+  if (!isOrganic && status === 'Durduruldu' && !endDate) {
+    endDate = localDateIso();
+  }
+  const platform = isOrganic ? 'Organik' : 'Instagram';
+  const ts = nowIso();
+
+  const result = db.prepare(`INSERT INTO manual_ads
+    (name, ad_type, platform, status, daily_budget, start_date, end_date, notes, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(name, adType, platform, status, dailyBudget, startDate, endDate, cleanString(req.body.notes, 2000), ts, ts);
+
+  audit(req.user.id, 'create', 'manual_ad', result.lastInsertRowid, name);
+  res.status(201).json({ id: Number(result.lastInsertRowid) });
+});
+
+app.put('/api/ads/:id', requireAuth, (req, res) => {
+  const id = idValue(req.params.id);
+  const existing = db.prepare('SELECT * FROM manual_ads WHERE id = ?').get(id);
+  if (!existing) return res.status(404).json({ error: 'Reklam bulunamadı.' });
+
+  if (req.body.statusOnly === true) {
+    const nextStatus = VALID_AD_STATUSES.includes(req.body.status) ? req.body.status : existing.status;
+    const nextEndDate = nextStatus === 'Durduruldu' ? (existing.end_date || localDateIso()) : null;
+    db.prepare('UPDATE manual_ads SET status = ?, end_date = ?, updated_at = ? WHERE id = ?')
+      .run(nextStatus, nextEndDate, nowIso(), id);
+    audit(req.user.id, 'update_status', 'manual_ad', id, `Durum: ${nextStatus}`);
+    return res.json({ ok: true, status: nextStatus });
+  }
+
+  const adType = VALID_AD_TYPES.includes(req.body.adType) ? req.body.adType : (VALID_AD_TYPES.includes(existing.ad_type) ? existing.ad_type : 'Form');
+  const isOrganic = adType === 'Reklam Dışı';
+  const nextStatus = VALID_AD_STATUSES.includes(req.body.status) ? req.body.status : existing.status;
+  const dailyBudget = isOrganic ? 0 : Math.max(0, numberValue(req.body.dailyBudget, existing.daily_budget));
+  const startDate = isOrganic ? (cleanString(req.body.startDate, 20) || null) : (cleanString(req.body.startDate, 20) || existing.start_date || localDateIso());
+  let endDate = cleanString(req.body.endDate, 20);
+  if (!isOrganic && nextStatus === 'Durduruldu' && !endDate) {
+    endDate = existing.end_date || localDateIso();
+  }
+  const platform = isOrganic ? 'Organik' : 'Instagram';
+
+  db.prepare(`UPDATE manual_ads SET name = ?, ad_type = ?, platform = ?, status = ?, daily_budget = ?, start_date = ?, end_date = ?, notes = ?, updated_at = ? WHERE id = ?`)
+    .run(
+      cleanString(req.body.name, 180) || existing.name,
+      adType,
+      platform,
+      nextStatus,
+      dailyBudget,
+      startDate,
+      endDate,
+      cleanString(req.body.notes, 2000),
+      nowIso(),
+      id
+    );
+  audit(req.user.id, 'update', 'manual_ad', id, 'Reklam güncellendi');
+  res.json({ ok: true });
+});
+
+app.delete('/api/ads/:id', requireAuth, (req, res) => {
+  const id = idValue(req.params.id);
+  const result = db.prepare('DELETE FROM manual_ads WHERE id = ?').run(id);
+  if (!result.changes) return res.status(404).json({ error: 'Reklam bulunamadı.' });
+  audit(req.user.id, 'delete', 'manual_ad', id, 'Reklam silindi');
+  res.json({ ok: true });
+});
+
+app.get('/api/ads/:id/people', requireAuth, (req, res) => {
+  const adId = idValue(req.params.id);
+  const ad = db.prepare('SELECT * FROM manual_ads WHERE id = ?').get(adId);
+  if (!ad) return res.status(404).json({ error: 'Reklam bulunamadı.' });
+  const items = db.prepare('SELECT * FROM manual_ad_people WHERE ad_id = ? ORDER BY created_at DESC').all(adId);
+  res.json({ ad, items });
+});
+
+app.post('/api/ads/:id/people', requireAuth, (req, res) => {
+  const adId = idValue(req.params.id);
+  const ad = db.prepare('SELECT id FROM manual_ads WHERE id = ?').get(adId);
+  if (!ad) return res.status(404).json({ error: 'Reklam bulunamadı.' });
+
+  const fullName = cleanString(req.body.fullName, 150);
+  if (!fullName) return res.status(400).json({ error: 'Ad soyad gereklidir.' });
+  const status = normalizeAdPersonStatus(req.body.status, 'Randevu');
+  const contactDate = cleanString(req.body.contactDate, 20) || localDateIso();
+  const procedureDate = cleanString(req.body.procedureDate, 20) || null;
+  const ts = nowIso();
+  const result = db.prepare(`INSERT INTO manual_ad_people
+    (ad_id, full_name, phone, procedure, status, contact_date, procedure_date, revenue, notes, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(
+      adId,
+      fullName,
+      cleanString(req.body.phone, 50),
+      cleanString(req.body.procedure, 150),
+      status,
+      contactDate,
+      procedureDate,
+      numberValue(req.body.revenue),
+      cleanString(req.body.notes, 1000),
+      ts,
+      ts
+    );
+  audit(req.user.id, 'create', 'manual_ad_person', result.lastInsertRowid, fullName);
+  res.status(201).json({ id: Number(result.lastInsertRowid) });
+});
+
+app.put('/api/ads/:adId/people/:personId', requireAuth, (req, res) => {
+  const adId = idValue(req.params.adId);
+  const personId = idValue(req.params.personId);
+  const existing = db.prepare('SELECT * FROM manual_ad_people WHERE id = ? AND ad_id = ?').get(personId, adId);
+  if (!existing) return res.status(404).json({ error: 'Kişi kaydı bulunamadı.' });
+
+  if (req.body.statusOnly === true) {
+    const nextStatus = normalizeAdPersonStatus(req.body.status, existing.status);
+    db.prepare('UPDATE manual_ad_people SET status = ?, updated_at = ? WHERE id = ? AND ad_id = ?').run(nextStatus, nowIso(), personId, adId);
+    audit(req.user.id, 'update_status', 'manual_ad_person', personId, `Durum: ${nextStatus}`);
+    return res.json({ ok: true, status: nextStatus });
+  }
+
+  const nextStatus = normalizeAdPersonStatus(req.body.status, existing.status);
+  const procedureDate = req.body.procedureDate !== undefined
+    ? (cleanString(req.body.procedureDate, 20) || null)
+    : existing.procedure_date;
+  db.prepare(`UPDATE manual_ad_people SET full_name = ?, phone = ?, procedure = ?, status = ?, contact_date = ?, procedure_date = ?, revenue = ?, notes = ?, updated_at = ?
+    WHERE id = ? AND ad_id = ?`)
+    .run(
+      cleanString(req.body.fullName, 150) || existing.full_name,
+      cleanString(req.body.phone, 50),
+      cleanString(req.body.procedure, 150),
+      nextStatus,
+      cleanString(req.body.contactDate, 20) || existing.contact_date || localDateIso(),
+      procedureDate,
+      numberValue(req.body.revenue),
+      cleanString(req.body.notes, 1000),
+      nowIso(),
+      personId,
+      adId
+    );
+  audit(req.user.id, 'update', 'manual_ad_person', personId, 'Kişi güncellendi');
+  res.json({ ok: true });
+});
+
+app.delete('/api/ads/:adId/people/:personId', requireAuth, (req, res) => {
+  const adId = idValue(req.params.adId);
+  const personId = idValue(req.params.personId);
+  const result = db.prepare('DELETE FROM manual_ad_people WHERE id = ? AND ad_id = ?').run(personId, adId);
+  if (!result.changes) return res.status(404).json({ error: 'Kişi kaydı bulunamadı.' });
+  audit(req.user.id, 'delete', 'manual_ad_person', personId, 'Kişi silindi');
   res.json({ ok: true });
 });
 

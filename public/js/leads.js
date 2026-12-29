@@ -74,7 +74,9 @@ window.Leads = {
       <td class="truncate-cell"><span>${App.escape(App.formatPhone(item.phone))}</span><small class="truncate-cell">${App.escape(item.email || '')}</small></td>
       <td class="truncate-cell" title="${App.escape(item.interest || '')}">${App.escape(item.interest || '-')}</td>
       <td>${App.sourceBadge(item.source)}</td>
-      <td class="truncate-cell" title="${App.escape(item.campaign_name || '')}">${App.escape(item.campaign_name || '-')}</td>
+      <td class="truncate-cell" title="${App.escape(item.campaign_name || '')}">
+        ${item.campaign_name ? `<span class="badge" style="background: rgba(139, 92, 246, 0.1); color: #8b5cf6; border: 1px solid rgba(139, 92, 246, 0.2);"><i class="ri-megaphone-line"></i> ${App.escape(item.campaign_name)}</span>` : '<span style="color: var(--text-muted);">-</span>'}
+      </td>
       <td><select class="inline-select" onclick="event.stopPropagation()" onchange="Leads.quickStatus(${item.id}, this.value)">${['Yeni','İletişime Geçildi','Randevu Alındı','Ameliyat Oldu','Kayıp', 'İlgisiz'].map(v => `<option ${item.status === v ? 'selected' : ''}>${v}</option>`).join('')}</select></td>
       <td class="actions" style="text-align: right; padding-right: 20px;">
         <select class="inline-select" style="width: 140px; font-weight: 500;" onclick="event.stopPropagation()" onchange="Leads.handleAction(${item.id}, this.value, '${App.escape(item.full_name)}', '${App.escape(item.phone || '')}', '${App.escape(item.email || '')}'); this.value=''">

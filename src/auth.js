@@ -14,13 +14,29 @@ function createSession(userId) {
   return { token, expiresAt };
 }
 
+function parsePreferences(raw) {
+  if (!raw) return {};
+  try {
+    const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
 function authenticate(username, password) {
   const user = db.prepare('SELECT * FROM users WHERE username = ? AND active = 1').get(username);
   if (!user || !verifyPassword(password, user.password_hash)) return null;
   const session = createSession(user.id);
   return {
     ...session,
-    user: { id: user.id, username: user.username, displayName: user.display_name, role: user.role }
+    user: {
+      id: user.id,
+      username: user.username,
+      displayName: user.display_name,
+      role: user.role,
+      preferences: parsePreferences(user.preferences)
+    }
   };
 }
 
@@ -32,7 +48,7 @@ function getBearer(req) {
 function getSession(token) {
   if (!token) return null;
   const row = db.prepare(`
-    SELECT s.id AS session_id, s.expires_at, u.id, u.username, u.display_name, u.role
+    SELECT s.id AS session_id, s.expires_at, u.id, u.username, u.display_name, u.role, u.preferences
     FROM sessions s JOIN users u ON u.id = s.user_id
     WHERE s.token_hash = ? AND s.expires_at > ? AND u.active = 1
   `).get(tokenHash(token), nowIso());
@@ -43,6 +59,7 @@ function getSession(token) {
     username: row.username,
     displayName: row.display_name,
     role: row.role,
+    preferences: parsePreferences(row.preferences),
     expiresAt: row.expires_at
   };
 }

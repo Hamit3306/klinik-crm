@@ -11,7 +11,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&family=Cinzel:wght@500;700&display=swap" rel="stylesheet">
   <link href="https://cdn.jsdelivr.net/npm/remixicon@4.6.0/fonts/remixicon.css" rel="stylesheet">
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.5.0/dist/chart.umd.min.js" defer></script>
-  <link rel="stylesheet" href="css/style.css?v=3.0.17">
+  <link rel="stylesheet" href="css/style.css?v=3.0.42">
 </head>
 <body>
   <div id="login-screen" class="login-screen">
@@ -60,10 +60,12 @@
         <a href="#" class="nav-item" data-page="campaigns" data-role="admin"><i class="ri-megaphone-line"></i><span>Kampanyalar</span></a>
         <a href="#" class="nav-item" data-page="integrations" data-role="admin"><i class="ri-links-line"></i><span>Meta Entegrasyonu</span></a>
         <a href="#" class="nav-item" data-page="users" data-role="admin"><i class="ri-team-line"></i><span>Kullanıcı Yönetimi</span></a>
+        <a href="#" class="nav-item" data-page="ads"><i class="ri-advertisement-line"></i><span>Reklam</span></a>
+        <a href="#" class="nav-item" data-page="settings"><i class="ri-settings-3-line"></i><span>Ayarlar</span></a>
       </nav>
       <div class="sidebar-footer">
         <div class="user-info"><div class="user-avatar"><i class="ri-user-3-line"></i></div><div class="user-details"><span id="sidebar-username" class="user-name">Yönetici</span><span id="sidebar-role" class="user-role">Yönetici</span></div></div>
-        <button id="logout-btn" class="btn-logout" aria-label="Çıkış"><i class="ri-logout-box-r-line"></i></button>
+        <button id="logout-btn" class="btn-logout" title="Çıkış" aria-label="Çıkış"><i class="ri-logout-box-r-line"></i></button>
       </div>
     </aside>
 
@@ -71,6 +73,7 @@
       <header class="top-bar">
         <div class="top-bar-left"><button id="mobile-menu-btn" class="mobile-menu-btn"><i class="ri-menu-line"></i></button><h1 id="page-title" class="page-title">Dashboard</h1></div>
         <div class="top-bar-right">
+          <div id="top-bar-actions" class="top-bar-page-actions"></div>
           <button id="refresh-btn" class="top-action" title="Yenile"><i class="ri-refresh-line"></i></button>
           <div class="top-bar-date"><i class="ri-calendar-line"></i><span id="current-date"></span></div>
         </div>
@@ -87,7 +90,7 @@
   </div>
   <div id="notification-container" class="notification-container"></div>
 
-  <script src="js/app.js?v=3.0.23" defer></script>
+  <script src="js/app.js?v=3.0.31" defer></script>
   <script src="js/dashboard.js?v=3.0.23" defer></script>
   <script src="js/leads.js?v=3.0.23" defer></script>
   <script src="js/inbox.js?v=3.0.23" defer></script>
@@ -97,5 +100,7 @@
   <script src="js/campaigns.js?v=3.0.23" defer></script>
   <script src="js/integrations.js?v=3.0.23" defer></script>
   <script src="js/users.js?v=3.0.23" defer></script>
+  <script src="js/ads.js?v=3.0.49" defer></script>
+  <script src="js/settings.js?v=3.0.26" defer></script>
 </body>
 </html>

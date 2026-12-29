@@ -267,6 +267,41 @@ function initSchema() {
       FOREIGN KEY(lead_id) REFERENCES leads(id) ON DELETE SET NULL,
       FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE SET NULL
     );
+
+    CREATE TABLE IF NOT EXISTS manual_ads (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      ad_type TEXT NOT NULL DEFAULT 'Form',
+      platform TEXT NOT NULL DEFAULT 'Instagram',
+      status TEXT NOT NULL DEFAULT 'Aktif',
+      daily_budget REAL NOT NULL DEFAULT 0,
+      start_date TEXT,
+      end_date TEXT,
+      budget REAL NOT NULL DEFAULT 0,
+      spent REAL NOT NULL DEFAULT 0,
+      target_audience TEXT,
+      ad_url TEXT,
+      notes TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS manual_ad_people (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      ad_id INTEGER NOT NULL,
+      full_name TEXT NOT NULL,
+      phone TEXT,
+      procedure TEXT,
+      status TEXT NOT NULL DEFAULT 'Randevu',
+      contact_date TEXT,
+      procedure_date TEXT,
+      revenue REAL NOT NULL DEFAULT 0,
+      notes TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      FOREIGN KEY(ad_id) REFERENCES manual_ads(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_manual_ad_people_ad ON manual_ad_people(ad_id, created_at DESC);
   `);
 }
 
@@ -283,6 +318,14 @@ function runMigrations() {
   ensureColumn('campaigns', 'impressions', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn('campaigns', 'clicks', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn('campaigns', 'meta_results', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn('campaigns', 'target_audience', 'TEXT');
+  ensureColumn('campaigns', 'ad_url', 'TEXT');
+  ensureColumn('campaigns', 'notes', 'TEXT');
+  ensureColumn('manual_ads', 'ad_type', "TEXT NOT NULL DEFAULT 'Form'");
+  ensureColumn('manual_ads', 'daily_budget', 'REAL NOT NULL DEFAULT 0');
+  ensureColumn('manual_ad_people', 'procedure_date', 'TEXT');
+  ensureColumn('users', 'preferences', "TEXT DEFAULT '{}'");
+  db.exec("UPDATE manual_ad_people SET status = 'Randevu' WHERE status IN ('Bekliyor', 'Yeni', 'İletişime Geçildi', 'Randevu Alındı');");
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_leads_instagram_scoped_unique ON leads(instagram_scoped_id) WHERE instagram_scoped_id IS NOT NULL AND instagram_scoped_id <> '';");
 }
 
