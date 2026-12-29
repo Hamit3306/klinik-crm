@@ -8,9 +8,15 @@ window.Ads = {
   selectedAd: null,
   people: [],
   personFilter: 'all',
+  personProcedureFilter: 'all',
   overdueCount: 0,
+  alerts: [],
+  alertCount: 0,
+  alertFilter: 'all',
+  _startupPopupShown: false,
   costStartDate: '',
   costEndDate: '',
+  costRangePreset: 'all',
   expandedCostIds: [],
   costChartInstance: null,
   costChartTarget: null,
@@ -30,15 +36,83 @@ window.Ads = {
 
   personStatuses: ['Randevu', 'İşlem Yapıldı', 'İptal'],
 
-  procedurePresets: [
-    'Burun Estetiği / Rinoplasti',
-    'Revizyon Rinoplasti',
-    'Sıvı Yüz Germe',
-    'Botoks',
-    'Dolgu',
-    'Gençlik Aşısı',
-    'Medikal Estetik'
+  procedureGroups: [
+    {
+      label: 'Botoks İşlemleri',
+      items: [
+        'Botoks',
+        'Diş Sıkma Botoksu',
+        'Migren Botoksu',
+        'Koltuk Altı Botoksu'
+      ]
+    },
+    {
+      label: 'Dolgu & Şekillendirme',
+      items: [
+        'Dolgu',
+        'Dudak Dolgusu',
+        'Göz Altı Dolgusu',
+        'Orta Yüz Dolgusu',
+        'Nazolabial Dolgu',
+        'Elmacık Dolgusu',
+        'Çene Dolgusu',
+        'Burun Dolgusu',
+        'Jawline Dolgusu',
+        'Dolgu Eritme'
+      ]
+    },
+    {
+      label: 'Mezoterapi & Cilt Gençleştirme',
+      items: [
+        'Gençlik Aşısı',
+        'Yüz Mezoterapisi',
+        'Göz Altı Mezoterapisi',
+        'Saç Mezoterapisi',
+        'Eksozom',
+        'Jalupro',
+        'Radiesse',
+        'HArmoniCa',
+        'Sculptra',
+        'Sıvı Yüz Germe'
+      ]
+    },
+    {
+      label: 'Ameliyat & Operasyonlar',
+      items: [
+        'Rinoplasti (Burun Estetiği)',
+        'Revizyon Rinoplasti',
+        'Kepçe Kulak Ameliyatı',
+        'Nefes Alma Operasyonu',
+        'Göz Kapağı Operasyonu'
+      ]
+    },
+    {
+      label: 'Muayene & Serum / Kokteyl',
+      items: [
+        'Muayene',
+        'Koku ve Tat Muayenesi',
+        'İnfinity Kokteyl',
+        'Myers Kokteyl',
+        'Damardan Enerji Serumu / Kronik Yorgunluk Tedavisi'
+      ]
+    }
   ],
+
+  getAllProcedures() {
+    return this.procedureGroups.reduce((acc, g) => acc.concat(g.items), []);
+  },
+
+  renderProcedureOptgroups(selectedValue = '', countsMap = null) {
+    return this.procedureGroups.map(group => `
+      <optgroup label="${App.attr(group.label)}">
+        ${group.items.map(name => {
+          const cnt = countsMap ? (countsMap[name] || 0) : 0;
+          const labelText = countsMap && cnt > 0 ? `${name} (${cnt})` : name;
+          return `<option value="${App.attr(name)}" ${selectedValue === name ? 'selected' : ''}>${App.escape(labelText)}</option>`;
+        }).join('')}
+      </optgroup>
+    `).join('');
+  },
 
   monthNames: [
     'Ocak', 'Şubat', 'Mart', 'Nisan', 'Mayıs', 'Haziran',
@@ -123,12 +197,14 @@ window.Ads = {
 
   updateTopBarActions() {
     const isAdmin = App.user?.role === 'admin';
+    const alertStateCls = this.overdueCount > 0 ? 'has-critical' : (this.alertCount > 0 ? 'has-warning' : 'is-clear');
+    const alertIcon = this.overdueCount > 0 ? 'ri-alarm-warning-line' : 'ri-notification-3-line';
     App.setTopBarActions(`
-      ${this.overdueCount > 0 ? `
-        <button type="button" class="btn-overdue-pill" onclick="Ads.showOverdueModal()" title="Tarihi geçmiş güncelleme bekleyen kayıtlar">
-          <i class="ri-alarm-warning-line"></i> ${this.overdueCount} Güncelleme Bekliyor
-        </button>
-      ` : ''}
+      <button type="button" class="btn-alerts-top ${alertStateCls}" onclick="Ads.showAlertsModal()" title="Uyarılar ve unutulan işlemler">
+        <i class="${alertIcon}"></i>
+        <span>Uyarılar</span>
+        ${this.alertCount > 0 ? `<span class="alerts-count-badge">${this.alertCount}</span>` : ''}
+      </button>
       ${isAdmin ? `
         <button type="button" class="btn btn-manager-gold ${this.view === 'manager' ? 'is-active' : ''}" onclick="Ads.toggleManager()">
           <i class="ri-shield-user-line"></i> Yönetici Ekranı
@@ -138,6 +214,113 @@ window.Ads = {
         <i class="ri-add-line"></i> Reklam Ekle
       </button>
     `);
+  },
+
+  daysDiff(fromIso, toIso) {
+    if (!this.isValidIsoDate(fromIso) || !this.isValidIsoDate(toIso)) return 0;
+    const [fy, fm, fd] = fromIso.split('-').map(Number);
+    const [ty, tm, td] = toIso.split('-').map(Number);
+    return Math.floor((Date.UTC(ty, tm - 1, td) - Date.UTC(fy, fm - 1, fd)) / 86400000);
+  },
+
+  computeAlerts(adsList = [], peopleList = [], todayStr = '') {
+    const today = this.isValidIsoDate(todayStr) ? todayStr : this.localToday();
+    const alerts = [];
+    const overduePersonIds = new Set();
+
+    (peopleList || []).forEach(p => {
+      const adName = p.ad_name || 'Reklam';
+      const status = p.status || 'Randevu';
+      const isClosed = status === 'İşlem Yapıldı' || status === 'İptal';
+      const procDate = this.isValidIsoDate(p.procedure_date) ? p.procedure_date : null;
+      const contactDate = this.isValidIsoDate(p.contact_date) ? p.contact_date : null;
+      const procLabel = p.procedure ? ` · ${p.procedure}` : '';
+
+      if (!isClosed) {
+        if (procDate && procDate < today) {
+          const days = this.daysDiff(procDate, today);
+          overduePersonIds.add(p.id);
+          alerts.push({
+            id: `proc-${p.id}`,
+            category: 'overdue',
+            severity: 'critical',
+            delayDays: days,
+            title: p.full_name || 'İsimsiz Kişi',
+            badge: 'İşlem Tarihi Geçti',
+            delayText: `${days} gün geçti`,
+            subtitle: `${adName} · Planlanan: ${App.formatDate(procDate)}${procLabel}`,
+            person: p
+          });
+        } else if (contactDate && contactDate < today) {
+          const days = this.daysDiff(contactDate, today);
+          overduePersonIds.add(p.id);
+          alerts.push({
+            id: `appt-${p.id}`,
+            category: 'overdue',
+            severity: 'critical',
+            delayDays: days,
+            title: p.full_name || 'İsimsiz Kişi',
+            badge: 'Randevu Tarihi Geçti',
+            delayText: `${days} gün geçti`,
+            subtitle: `${adName} · Randevu: ${App.formatDate(contactDate)}${procLabel}`,
+            person: p
+          });
+        } else if (procDate === today || contactDate === today) {
+          alerts.push({
+            id: `today-${p.id}`,
+            category: 'today',
+            severity: 'warning',
+            delayDays: 0,
+            title: p.full_name || 'İsimsiz Kişi',
+            badge: procDate === today ? 'Bugün İşlem Var' : 'Bugün Randevu Var',
+            delayText: 'Bugün',
+            subtitle: `${adName}${procLabel}${p.phone ? ` · ${p.phone}` : ''}`,
+            person: p
+          });
+        }
+      }
+    });
+
+    const catOrder = { overdue: 0, today: 1 };
+    alerts.sort((a, b) => {
+      const co = (catOrder[a.category] ?? 9) - (catOrder[b.category] ?? 9);
+      if (co !== 0) return co;
+      return (b.delayDays || 0) - (a.delayDays || 0);
+    });
+
+    this.alerts = alerts;
+    this.alertCount = alerts.length;
+    this.overdueCount = alerts.filter(a => a.category === 'overdue').length;
+    return alerts;
+  },
+
+  async refreshAlerts(adsData = null) {
+    try {
+      const calReq = App.api('/api/ads/calendar');
+      const adsReq = adsData
+        ? Promise.resolve({ items: adsData })
+        : (this.items.length ? Promise.resolve({ items: this.items }) : App.api('/api/ads'));
+      const [calData, adResp] = await Promise.all([calReq, adsReq]);
+      if (!this.items.length && Array.isArray(adResp.items)) {
+        this.items = adResp.items;
+      }
+      this.computeAlerts(adResp.items || [], calData.items || [], calData.today || this.localToday());
+      if (App.currentPage === 'ads') {
+        this.updateTopBarActions();
+      }
+      return this.alerts;
+    } catch {
+      return this.alerts;
+    }
+  },
+
+  async checkStartupAlerts() {
+    if (this._startupPopupShown) return;
+    this._startupPopupShown = true;
+    await this.refreshAlerts();
+    if (this.alerts.length > 0) {
+      this.showAlertsModal('all', true);
+    }
   },
 
   renderAdCard(item) {
@@ -260,12 +443,15 @@ window.Ads = {
         </section>
       </div>
     `;
+
+    this.refreshAlerts(this.items);
   },
 
   async openAd(adId) {
     this.view = 'people';
     this.selectedAdId = adId;
     this.personFilter = 'all';
+    this.personProcedureFilter = 'all';
     await this.renderAdPeople(adId);
   },
 
@@ -290,11 +476,17 @@ window.Ads = {
     this.selectedAd = null;
     this.people = [];
     this.personFilter = 'all';
+    this.personProcedureFilter = 'all';
     await this.render();
   },
 
   setPersonFilter(filterKey) {
     this.personFilter = filterKey;
+    this.renderAdPeopleContent();
+  },
+
+  setPersonProcedureFilter(value) {
+    this.personProcedureFilter = value || 'all';
     this.renderAdPeopleContent();
   },
 
@@ -317,15 +509,31 @@ window.Ads = {
     const adId = this.selectedAdId;
     const ad = this.selectedAd || {};
     const typeInfo = this.getTypeInfo(ad.ad_type);
+    const isOrganic = ad.ad_type === 'Reklam Dışı';
     const total = this.people.length;
     const pendingCount = this.people.filter(p => p.status !== 'İşlem Yapıldı' && p.status !== 'İptal').length;
     const completedCount = this.people.filter(p => p.status === 'İşlem Yapıldı').length;
     const cancelledCount = this.people.filter(p => p.status === 'İptal').length;
 
+    const procCounts = {};
+    if (isOrganic) {
+      this.people.forEach(p => {
+        const key = String(p.procedure || '').trim();
+        if (key) procCounts[key] = (procCounts[key] || 0) + 1;
+      });
+    }
+    const presetSet = new Set(this.getAllProcedures());
+    const extraCustomProcs = Object.keys(procCounts).filter(name => !presetSet.has(name));
+
     const filtered = this.people.filter(p => {
-      if (this.personFilter === 'all') return true;
-      if (this.personFilter === 'Randevu') return p.status !== 'İşlem Yapıldı' && p.status !== 'İptal';
-      return p.status === this.personFilter;
+      const statusOk = this.personFilter === 'all'
+        ? true
+        : (this.personFilter === 'Randevu' ? (p.status !== 'İşlem Yapıldı' && p.status !== 'İptal') : p.status === this.personFilter);
+      if (!statusOk) return false;
+      if (isOrganic && this.personProcedureFilter !== 'all') {
+        return String(p.procedure || '').trim() === this.personProcedureFilter;
+      }
+      return true;
     });
 
     const getStatusCls = status => {
@@ -373,6 +581,31 @@ window.Ads = {
           </button>
         </div>
 
+        ${isOrganic ? `
+          <div class="organic-proc-filter-bar">
+            <div class="organic-proc-filter-left">
+              <i class="ri-service-line"></i>
+              <span>Yaptıracağı İşlem</span>
+            </div>
+            <div class="organic-proc-filter-controls">
+              <select class="form-select organic-proc-filter-select" onchange="Ads.setPersonProcedureFilter(this.value)" aria-label="Yaptıracağı işleme göre filtrele">
+                <option value="all" ${this.personProcedureFilter === 'all' ? 'selected' : ''}>Tüm İşlemler (${total})</option>
+                ${this.renderProcedureOptgroups(this.personProcedureFilter, procCounts)}
+                ${extraCustomProcs.length ? `
+                  <optgroup label="Diğer Kayıtlar">
+                    ${extraCustomProcs.map(name => `<option value="${App.attr(name)}" ${this.personProcedureFilter === name ? 'selected' : ''}>${App.escape(name)} (${procCounts[name]})</option>`).join('')}
+                  </optgroup>
+                ` : ''}
+              </select>
+              ${this.personProcedureFilter !== 'all' ? `
+                <button type="button" class="btn btn-outline btn-sm" onclick="Ads.setPersonProcedureFilter('all')">
+                  <i class="ri-close-line"></i> Temizle
+                </button>
+              ` : ''}
+            </div>
+          </div>
+        ` : ''}
+
         ${filtered.length ? `
           <div class="ads-table-card">
             <div class="data-table-wrapper">
@@ -381,7 +614,7 @@ window.Ads = {
                   <tr>
                     <th>Ad Soyad</th>
                     <th>Telefon</th>
-                    <th>İşlem</th>
+                    <th>${isOrganic ? 'Yaptıracağı İşlem' : 'İşlem'}</th>
                     <th>Randevu / İşlem Tarihi</th>
                     <th>Durum</th>
                     <th>Not</th>
@@ -479,13 +712,47 @@ window.Ads = {
     }
   },
 
+  setCostPreset(preset) {
+    const dayMap = { '7d': 7, '14d': 14, '21d': 21, '30d': 30 };
+    if (preset === 'all' || !dayMap[preset]) {
+      this.costRangePreset = 'all';
+      this.costStartDate = '';
+      this.costEndDate = '';
+    } else {
+      const days = dayMap[preset];
+      const end = this.localToday();
+      const start = this.addIsoDays(end, -(days - 1));
+      this.costRangePreset = preset;
+      this.costStartDate = start;
+      this.costEndDate = end;
+    }
+    this.renderManagerCostTab();
+  },
+
   applyCostDateFilter() {
-    this.costStartDate = document.getElementById('mgr-cost-start')?.value || '';
-    this.costEndDate = document.getElementById('mgr-cost-end')?.value || '';
+    let start = document.getElementById('mgr-cost-start')?.value || '';
+    let end = document.getElementById('mgr-cost-end')?.value || '';
+    if (!start && !end) {
+      this.costRangePreset = 'all';
+      this.costStartDate = '';
+      this.costEndDate = '';
+      return this.renderManagerCostTab();
+    }
+    if (!end) end = this.localToday();
+    if (!start) start = end;
+    if (start > end) {
+      const tmp = start;
+      start = end;
+      end = tmp;
+    }
+    this.costStartDate = start;
+    this.costEndDate = end;
+    this.costRangePreset = 'custom';
     this.renderManagerCostTab();
   },
 
   clearCostDateFilter() {
+    this.costRangePreset = 'all';
     this.costStartDate = '';
     this.costEndDate = '';
     this.renderManagerCostTab();
@@ -502,19 +769,72 @@ window.Ads = {
   },
 
   async renderManagerCostTab() {
-    const data = await App.api('/api/ads');
+    const hasRange = this.isValidIsoDate(this.costStartDate) && this.isValidIsoDate(this.costEndDate);
+    const url = hasRange
+      ? `/api/ads?startDate=${encodeURIComponent(this.costStartDate)}&endDate=${encodeURIComponent(this.costEndDate)}`
+      : '/api/ads';
+    const data = await App.api(url);
     this.items = data.items || [];
     this.overdueCount = Number(data.totalOverdue || 0);
     this.updateTopBarActions();
     this.renderCostList();
+    this.refreshAlerts();
   },
 
   renderCostList() {
     const container = document.getElementById('mgr-tab-content');
     if (!container) return;
 
+    const hasRange = this.isValidIsoDate(this.costStartDate) && this.isValidIsoDate(this.costEndDate);
+    const dayCount = hasRange ? (this.daysDiff(this.costStartDate, this.costEndDate) + 1) : 0;
+    const presets = [
+      { key: 'all', label: 'Tümü' },
+      { key: '7d', label: '1 Hafta' },
+      { key: '14d', label: '2 Hafta' },
+      { key: '21d', label: '3 Hafta' },
+      { key: '30d', label: '1 Ay' }
+    ];
+
+    const filterBarHtml = `
+      <div class="cost-filter-bar">
+        <div class="cost-filter-row">
+          <div class="cost-filter-presets" role="group" aria-label="Hızlı tarih aralığı">
+            ${presets.map(p => `
+              <button type="button" class="cost-preset-btn ${this.costRangePreset === p.key ? 'active' : ''}" onclick="Ads.setCostPreset('${p.key}')">${p.label}</button>
+            `).join('')}
+          </div>
+
+          <div class="cost-filter-dates">
+            <input type="date" id="mgr-cost-start" value="${App.attr(this.costStartDate)}" aria-label="Başlangıç tarihi">
+            <span class="cost-date-sep">–</span>
+            <input type="date" id="mgr-cost-end" value="${App.attr(this.costEndDate)}" aria-label="Bitiş tarihi">
+            <button type="button" class="btn btn-primary btn-sm" onclick="Ads.applyCostDateFilter()">
+              <i class="ri-filter-3-line"></i> Uygula
+            </button>
+            ${this.costRangePreset !== 'all' ? `
+              <button type="button" class="btn btn-outline btn-sm" onclick="Ads.clearCostDateFilter()" title="Filtreyi temizle">
+                <i class="ri-close-line"></i> Temizle
+              </button>
+            ` : ''}
+          </div>
+        </div>
+
+        <div class="cost-filter-summary">
+          <i class="ri-calendar-2-line"></i>
+          ${hasRange ? `
+            <span>Seçili Aralık: <strong>${App.escape(this.formatChartDayLong(this.costStartDate))} – ${App.escape(this.formatChartDayLong(this.costEndDate))}</strong></span>
+            <span class="cost-filter-days-pill">${dayCount} gün</span>
+          ` : `
+            <span>Gösterilen Aralık: <strong>Tüm Zamanlar</strong></span>
+            <span class="cost-filter-days-pill">Başlangıçtan bugüne</span>
+          `}
+        </div>
+      </div>
+    `;
+
     if (!this.items.length) {
       container.innerHTML = `
+        ${filterBarHtml}
         <div class="ad-v2-empty">
           <div class="ad-v2-empty-icon"><i class="ri-wallet-3-line"></i></div>
           <h3>Henüz reklam eklenmemiş</h3>
@@ -525,6 +845,7 @@ window.Ads = {
     }
 
     container.innerHTML = `
+      ${filterBarHtml}
       <div class="cost-ad-list">
         ${this.items.map(item => {
           const typeInfo = this.getTypeInfo(item.ad_type);
@@ -709,10 +1030,16 @@ window.Ads = {
       date: today, dayNum: 0, shortLabel: '-', longLabel: '-', spend: 0, appts: 0, done: 0, cpa: null, cpp: null
     };
 
-    const numericRange = Number(rangeDays);
-    const points = (rangeDays !== 'all' && Number.isFinite(numericRange) && numericRange > 0 && allPoints.length > numericRange)
-      ? allPoints.slice(-numericRange)
-      : allPoints;
+    let points = allPoints;
+    if (rangeDays === 'custom' && this.isValidIsoDate(this.costStartDate) && this.isValidIsoDate(this.costEndDate)) {
+      const sliced = allPoints.filter(p => p.date >= this.costStartDate && p.date <= this.costEndDate);
+      points = sliced.length ? sliced : allPoints;
+    } else {
+      const numericRange = Number(rangeDays);
+      if (rangeDays !== 'all' && Number.isFinite(numericRange) && numericRange > 0 && allPoints.length > numericRange) {
+        points = allPoints.slice(-numericRange);
+      }
+    }
 
     return {
       points,
@@ -723,9 +1050,11 @@ window.Ads = {
     };
   },
 
-  async openCostChart(target = 'all', range = 'all') {
+  async openCostChart(target = 'all', range = null) {
+    const presetToChart = { '7d': 7, '14d': 14, '21d': 21, '30d': 30, 'custom': 'custom', 'all': 'all' };
+    const resolvedRange = range !== null ? range : (presetToChart[this.costRangePreset] ?? 'all');
     this.costChartTarget = target;
-    this.costChartRange = range;
+    this.costChartRange = resolvedRange;
     this.destroyCostChart();
 
     if (!this.items.length) {
@@ -812,16 +1141,18 @@ window.Ads = {
       : this.items.filter(a => Number(a.id) === Number(target));
 
     const series = this.buildCostSeries(targetAds, people, this.costChartRange);
-    const { points, latest, totalDays, dailyBudgetSum, isOrganicOnly } = series;
+    const { points, dailyBudgetSum } = series;
     const hasCpaData = points.some(p => p.cpa !== null);
     const hasCppData = points.some(p => p.cpp !== null);
-    const cpaText = latest.cpa !== null ? App.formatCurrency(latest.cpa) : '-';
-    const cppText = latest.cpp !== null ? App.formatCurrency(latest.cpp) : '-';
 
     const ranges = [
-      { key: 7, label: '7 Gün' },
-      { key: 14, label: '14 Gün' },
-      { key: 30, label: '30 Gün' },
+      { key: 7, label: '1 Hafta' },
+      { key: 14, label: '2 Hafta' },
+      { key: 21, label: '3 Hafta' },
+      { key: 30, label: '1 Ay' },
+      ...(this.costRangePreset === 'custom' && this.isValidIsoDate(this.costStartDate) && this.isValidIsoDate(this.costEndDate)
+        ? [{ key: 'custom', label: 'Seçili Tarih' }]
+        : []),
       { key: 'all', label: 'Tümü' }
     ];
 
@@ -840,26 +1171,8 @@ window.Ads = {
 
           <div class="cost-chart-ranges" role="group" aria-label="Zaman aralığı">
             ${ranges.map(r => `
-              <button type="button" class="cost-chart-range-btn ${String(this.costChartRange) === String(r.key) ? 'active' : ''}" onclick="Ads.setCostChartRange(${r.key === 'all' ? "'all'" : r.key})">${r.label}</button>
+              <button type="button" class="cost-chart-range-btn ${String(this.costChartRange) === String(r.key) ? 'active' : ''}" onclick="Ads.setCostChartRange(${typeof r.key === 'number' ? r.key : `'${r.key}'`})">${r.label}</button>
             `).join('')}
-          </div>
-        </div>
-
-        <div class="cost-chart-kpis">
-          <div class="cost-chart-kpi is-red">
-            <span class="cost-chart-kpi-label"><span class="cost-dot-red"></span> Randevu Başına Maliyet</span>
-            <strong class="cost-chart-kpi-val">${cpaText}</strong>
-            <small class="cost-chart-kpi-sub">${latest.appts} randevu kaydı</small>
-          </div>
-          <div class="cost-chart-kpi is-blue">
-            <span class="cost-chart-kpi-label"><span class="cost-dot-blue"></span> İşlem Başına Maliyet</span>
-            <strong class="cost-chart-kpi-val">${cppText}</strong>
-            <small class="cost-chart-kpi-sub">${latest.done} işlem tamamlandı</small>
-          </div>
-          <div class="cost-chart-kpi is-spend">
-            <span class="cost-chart-kpi-label"><i class="ri-wallet-3-line"></i> Toplam Harcama</span>
-            <strong class="cost-chart-kpi-val">${App.formatCurrency(latest.spend)}</strong>
-            <small class="cost-chart-kpi-sub">${totalDays} gün · günlük ${App.formatCurrency(dailyBudgetSum)}</small>
           </div>
         </div>
 
@@ -874,29 +1187,11 @@ window.Ads = {
               İşlem Başına Maliyet
             </button>
           </div>
-          <span class="cost-axis-badge">X: Günler · Y: Maliyet (₺)</span>
         </div>
 
         <div class="cost-chart-canvas-wrap">
           <canvas id="cost-trend-chart"></canvas>
         </div>
-
-        ${isOrganicOnly ? `
-          <div class="cost-chart-note is-warn">
-            <i class="ri-information-line"></i>
-            <span>Bu kaynak <strong>Reklam Dışı</strong> olarak işaretlendiği için reklam maliyeti <strong>₺0</strong> kabul edilir. Maliyet eğrisini görmek için üstteki seçimden ücretli bir reklam seçebilirsiniz.</span>
-          </div>
-        ` : (!hasCpaData && !hasCppData ? `
-          <div class="cost-chart-note">
-            <i class="ri-lightbulb-line"></i>
-            <span>Grafik eğrilerinin çizilmesi için reklama <strong>günlük bütçe</strong> ve en az bir <strong>randevu / işlem</strong> kaydı eklendiğinde kırmızı ve mavi çizgiler gün gün otomatik oluşur.</span>
-          </div>
-        ` : (!hasCppData ? `
-          <div class="cost-chart-note">
-            <i class="ri-information-line"></i>
-            <span>Henüz <strong>İşlem Yapıldı</strong> durumunda kişi bulunmadığı için mavi çizgi (işlem başına maliyet) ilk işlem eklendiğinde görünmeye başlayacaktır.</span>
-          </div>
-        ` : ''))}
       </div>
     `;
 
@@ -909,11 +1204,11 @@ window.Ads = {
     }
 
     const ctx = canvas.getContext('2d');
-    const redGrad = ctx.createLinearGradient(0, 0, 0, 320);
+    const redGrad = ctx.createLinearGradient(0, 0, 0, 560);
     redGrad.addColorStop(0, 'rgba(220, 38, 38, 0.16)');
     redGrad.addColorStop(1, 'rgba(220, 38, 38, 0.0)');
 
-    const blueGrad = ctx.createLinearGradient(0, 0, 0, 320);
+    const blueGrad = ctx.createLinearGradient(0, 0, 0, 560);
     blueGrad.addColorStop(0, 'rgba(37, 99, 235, 0.15)');
     blueGrad.addColorStop(1, 'rgba(37, 99, 235, 0.0)');
 
@@ -1039,6 +1334,7 @@ window.Ads = {
           },
           y: {
             beginAtZero: true,
+            suggestedMax: (hasCpaData || hasCppData) ? undefined : Math.max(dailyBudgetSum * 5, 1000),
             border: { display: false },
             grid: {
               color: 'rgba(148, 163, 184, 0.22)',
@@ -1092,7 +1388,12 @@ window.Ads = {
     const data = await App.api('/api/ads/calendar');
     this.calendarItems = data.items || [];
     this.calendarToday = data.today || this.localToday();
-    this.overdueCount = (data.overdue || []).length;
+    if (this.items.length) {
+      this.computeAlerts(this.items, this.calendarItems, this.calendarToday);
+    } else {
+      this.overdueCount = (data.overdue || []).length;
+      this.refreshAlerts();
+    }
     this.updateTopBarActions();
     this.renderCalendarGrid();
   },
@@ -1273,56 +1574,157 @@ window.Ads = {
   },
 
   async showOverdueModal() {
-    App.showModal('Güncelleme Bekleyen Randevular', '<div style="padding:24px; text-align:center;"><i class="ri-loader-4-line ri-spin" style="font-size:24px;"></i></div>', { wide: true });
-    try {
-      const data = await App.api('/api/ads/calendar');
-      const overdue = data.overdue || [];
-      this.overdueCount = overdue.length;
-      this.updateTopBarActions();
+    return this.showAlertsModal('overdue');
+  },
 
-      const body = document.getElementById('modal-body');
-      if (!body) return;
-      if (!overdue.length) {
-        body.innerHTML = `<div class="ad-v2-empty" style="border:none; padding:28px 16px;"><div class="ad-v2-empty-icon"><i class="ri-checkbox-circle-line"></i></div><h3>Harika! Güncelleme bekleyen kayıt yok.</h3></div>`;
-        return;
-      }
-
-      body.innerHTML = `
-        <div class="overdue-list">
-          ${overdue.map(p => `
-            <div class="overdue-row">
-              <div class="overdue-info">
-                <strong>${App.escape(p.full_name)}</strong>
-                <span>${App.escape(p.ad_name)} · ${p.contact_date ? App.formatDate(p.contact_date) : '-'}${p.procedure ? ' · ' + App.escape(p.procedure) : ''}</span>
-              </div>
-              <div class="overdue-actions">
-                <button type="button" class="btn btn-sm btn-overdue-done" onclick="Ads.quickResolveOverdue(${p.ad_id}, ${p.id}, 'İşlem Yapıldı')">
-                  <i class="ri-check-line"></i> İşlem Yapıldı
-                </button>
-                <button type="button" class="btn btn-sm btn-overdue-cancel" onclick="Ads.quickResolveOverdue(${p.ad_id}, ${p.id}, 'İptal')">
-                  <i class="ri-close-line"></i> İptal
-                </button>
-              </div>
-            </div>
-          `).join('')}
+  async showAlertsModal(filter = 'all', isStartup = false) {
+    this.alertFilter = filter || 'all';
+    const title = isStartup ? 'Uyarılar ve Hatırlatmalar' : 'Uyarılar ve Hatırlatmalar';
+    App.showModal(title, `
+      <div class="alerts-modal">
+        <div class="page-loader" style="min-height: 180px;">
+          <i class="ri-loader-4-line"></i>
+          <span>Uyarılar kontrol ediliyor...</span>
         </div>
-      `;
+      </div>
+    `, { wide: true });
+
+    try {
+      await this.refreshAlerts();
+      this.renderAlertsModalBody();
     } catch (error) {
-      document.getElementById('modal-body').innerHTML = `<div class="form-error">${App.escape(error.message)}</div>`;
+      const body = document.getElementById('modal-body');
+      if (body) {
+        body.innerHTML = `<div class="alerts-modal"><div class="form-error">${App.escape(error.message || 'Uyarılar yüklenemedi.')}</div></div>`;
+      }
     }
   },
 
-  async quickResolveOverdue(adId, personId, status) {
+  setAlertFilter(filter) {
+    this.alertFilter = filter || 'all';
+    this.renderAlertsModalBody();
+  },
+
+  renderAlertsModalBody() {
+    const body = document.getElementById('modal-body');
+    if (!body) return;
+
+    const all = this.alerts || [];
+    const overdueCnt = all.filter(a => a.category === 'overdue').length;
+    const todayCnt = all.filter(a => a.category === 'today').length;
+
+    const filtered = this.alertFilter === 'all'
+      ? all
+      : all.filter(a => a.category === this.alertFilter);
+
+    const iconFor = a => {
+      if (a.category === 'overdue') return 'ri-alarm-warning-line';
+      return 'ri-calendar-event-line';
+    };
+
+    const tabs = [
+      { key: 'all', label: 'Tümü', count: all.length },
+      { key: 'overdue', label: 'Tarihi Geçenler', count: overdueCnt, critical: overdueCnt > 0 },
+      { key: 'today', label: 'Bugün', count: todayCnt }
+    ];
+
+    body.innerHTML = `
+      <div class="alerts-modal">
+        <div class="alerts-filter-tabs" role="tablist">
+          ${tabs.map(t => `
+            <button type="button" role="tab" aria-selected="${this.alertFilter === t.key}" class="alerts-filter-tab ${this.alertFilter === t.key ? 'active' : ''} ${t.critical ? 'is-critical' : ''}" onclick="Ads.setAlertFilter('${t.key}')">
+              <span>${t.label}</span>
+              <b>${t.count}</b>
+            </button>
+          `).join('')}
+        </div>
+
+        ${filtered.length ? `
+          <div class="alerts-list">
+            ${filtered.map(a => `
+              <div class="alert-center-row is-${a.severity}">
+                <div class="alert-row-icon is-${a.severity}">
+                  <i class="${iconFor(a)}"></i>
+                </div>
+                <div class="alert-row-info">
+                  <div class="alert-row-badges">
+                    <strong>${App.escape(a.title)}</strong>
+                    <span class="alert-badge is-${a.severity}">${App.escape(a.badge)}</span>
+                    ${a.delayText ? `<span class="alert-delay-chip is-${a.severity}">${App.escape(a.delayText)}</span>` : ''}
+                  </div>
+                  <p>${App.escape(a.subtitle)}</p>
+                </div>
+                <div class="alert-row-actions">
+                  ${a.person ? `
+                    <button type="button" class="btn btn-sm btn-overdue-done" onclick="Ads.quickResolveAlert(${a.person.ad_id}, ${a.person.id}, 'İşlem Yapıldı')">
+                      <i class="ri-check-line"></i> İşlem Yapıldı
+                    </button>
+                    <button type="button" class="btn btn-sm btn-overdue-cancel" onclick="Ads.quickResolveAlert(${a.person.ad_id}, ${a.person.id}, 'İptal')">
+                      <i class="ri-close-line"></i> İptal
+                    </button>
+                    <button type="button" class="btn btn-outline btn-sm" onclick="Ads.editAlertPerson(${a.person.ad_id}, ${a.person.id})">
+                      <i class="ri-pencil-line"></i> Düzenle
+                    </button>
+                  ` : ''}
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        ` : `
+          <div class="ad-v2-empty" style="border:none; padding:34px 16px;">
+            <div class="ad-v2-empty-icon" style="background: rgba(16, 185, 129, 0.14); color: #059669;"><i class="ri-checkbox-circle-line"></i></div>
+            <h3>Harika! Unutulan veya bekleyen bir işlem bulunmuyor.</h3>
+            <p>${this.alertFilter === 'all' ? 'Tüm randevu, işlem ve reklam bilgileri güncel görünüyor.' : 'Bu kategoride aktif bir uyarı yok.'}</p>
+          </div>
+        `}
+
+        <div class="modal-footer" style="margin-top: 6px; padding-top: 14px; border-top: 1px solid rgba(15, 23, 42, 0.08);">
+          <button type="button" class="btn btn-outline" onclick="App.closeModal()">Kapat</button>
+        </div>
+      </div>
+    `;
+  },
+
+  async quickResolveAlert(adId, personId, status) {
     try {
       await App.api(`/api/ads/${adId}/people/${personId}`, {
         method: 'PUT',
         body: JSON.stringify({ statusOnly: true, status })
       });
       App.notify(`Durum "${status}" olarak güncellendi.`, 'success');
-      await this.showOverdueModal();
-      await this.render();
+      await this.refreshAlerts();
+      this.renderAlertsModalBody();
+      if (App.currentPage === 'ads') {
+        await this.render();
+      }
     } catch (error) {
       App.notify(error.message || 'Güncellenemedi.', 'error');
+    }
+  },
+
+  async quickResolveOverdue(adId, personId, status) {
+    return this.quickResolveAlert(adId, personId, status);
+  },
+
+  async editAlertPerson(adId, personId) {
+    try {
+      const data = await App.api(`/api/ads/${adId}/people`);
+      this.people = data.items || [];
+      this.showPersonForm(adId, personId);
+    } catch (error) {
+      App.notify(error.message || 'Kişi bilgisi açılamadı.', 'error');
+    }
+  },
+
+  async editAlertAd(adId) {
+    try {
+      if (!this.items.length) {
+        const data = await App.api('/api/ads');
+        this.items = data.items || [];
+      }
+      this.showForm(adId);
+    } catch (error) {
+      App.notify(error.message || 'Reklam açılamadı.', 'error');
     }
   },
 
@@ -1456,9 +1858,15 @@ window.Ads = {
   },
 
   showPersonForm(adId, personId = null) {
+    const ad = this.items.find(a => Number(a.id) === Number(adId))
+      || (Number(this.selectedAd?.id) === Number(adId) ? this.selectedAd : null);
+    const isOrganic = ad?.ad_type === 'Reklam Dışı';
     const person = personId ? this.people.find(row => row.id === personId) || {} : {};
     const currentStatus = this.personStatuses.includes(person.status) ? person.status : 'Randevu';
     const today = this.localToday();
+    const allProcs = this.getAllProcedures();
+    const existingProc = String(person.procedure || '').trim();
+    const isCustomProc = Boolean(existingProc) && !allProcs.includes(existingProc);
 
     App.showModal(personId ? 'Kişiyi Düzenle' : 'Kişi Ekle', `
       <form id="ad-person-form" class="form-grid ad-modal-form">
@@ -1470,13 +1878,27 @@ window.Ads = {
           <label>Telefon</label>
           <input name="phone" maxlength="50" value="${App.attr(person.phone || '')}" placeholder="05XX XXX XX XX">
         </div>
-        <div class="form-group">
-          <label>İşlem</label>
-          <input name="procedure" list="clinic-procedure-presets" maxlength="150" value="${App.attr(person.procedure || '')}" placeholder="Örn: Burun Estetiği / Sıvı Yüz Germe">
-          <datalist id="clinic-procedure-presets">
-            ${this.procedurePresets.map(p => `<option value="${App.attr(p)}">`).join('')}
-          </datalist>
-        </div>
+        ${isOrganic ? `
+          <div class="form-group form-full organic-procedure-box">
+            <label for="ad-person-proc-select"><i class="ri-service-line"></i> Yaptıracağı İşlem *</label>
+            <select name="procedureSelect" id="ad-person-proc-select" required>
+              <option value="">-- Yaptıracağı işlemi seçiniz --</option>
+              ${this.renderProcedureOptgroups(isCustomProc ? '' : existingProc)}
+              <option value="__custom__" ${isCustomProc ? 'selected' : ''}>Diğer (Elle Yaz)...</option>
+            </select>
+            <div id="ad-person-proc-custom-wrap" class="organic-proc-custom-wrap ${isCustomProc ? '' : 'hidden'}">
+              <input name="procedureCustom" id="ad-person-proc-custom" maxlength="150" value="${App.attr(isCustomProc ? existingProc : '')}" placeholder="İşlem adını yazınız" ${isCustomProc ? 'required' : ''}>
+            </div>
+          </div>
+        ` : `
+          <div class="form-group">
+            <label>İşlem</label>
+            <input name="procedure" list="clinic-procedure-presets" maxlength="150" value="${App.attr(existingProc)}" placeholder="Örn: Burun Estetiği / Botoks">
+            <datalist id="clinic-procedure-presets">
+              ${allProcs.map(p => `<option value="${App.attr(p)}">`).join('')}
+            </datalist>
+          </div>
+        `}
         <div class="form-group">
           <label>Durum</label>
           <select name="status">
@@ -1502,6 +1924,21 @@ window.Ads = {
       </form>
     `, { wide: true });
 
+    if (isOrganic) {
+      const procSelect = document.getElementById('ad-person-proc-select');
+      const customWrap = document.getElementById('ad-person-proc-custom-wrap');
+      const customInput = document.getElementById('ad-person-proc-custom');
+      procSelect?.addEventListener('change', () => {
+        const showCustom = procSelect.value === '__custom__';
+        customWrap?.classList.toggle('hidden', !showCustom);
+        if (customInput) {
+          customInput.required = showCustom;
+          if (showCustom) customInput.focus();
+          else customInput.value = '';
+        }
+      });
+    }
+
     document.getElementById('ad-person-form').addEventListener('submit', async event => {
       event.preventDefault();
       const form = event.currentTarget;
@@ -1509,6 +1946,13 @@ window.Ads = {
       submitBtn.disabled = true;
       try {
         const payload = App.formToObject(form);
+        if (isOrganic) {
+          payload.procedure = payload.procedureSelect === '__custom__'
+            ? String(payload.procedureCustom || '').trim()
+            : String(payload.procedureSelect || '').trim();
+          delete payload.procedureSelect;
+          delete payload.procedureCustom;
+        }
         const url = personId ? `/api/ads/${adId}/people/${personId}` : `/api/ads/${adId}/people`;
         await App.api(url, {
           method: personId ? 'PUT' : 'POST',

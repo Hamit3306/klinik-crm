@@ -256,10 +256,14 @@ const App = {
     this.initSSE();
     this.navigate(this.currentPage);
     this.refreshNavCounters();
+    if (window.Ads && typeof window.Ads.checkStartupAlerts === 'function') {
+      window.Ads.checkStartupAlerts();
+    }
   },
 
   async logout() {
     try { await this.api('/api/auth/logout', { method: 'POST' }); } catch { /* oturumu yerelde kapat */ }
+    if (window.Ads) window.Ads._startupPopupShown = false;
     this.showLogin();
   },
 
